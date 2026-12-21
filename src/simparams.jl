@@ -198,7 +198,8 @@ function load_params(
   backward_tracing_modulation_params::NamedTuple = NamedTuple{}(),
 
   hospitalization_time_ratio::Float64=1.0,
-  hospitalization_multiplier::Float64=1.0, 
+  hospitalization_multiplier::Float64=1.0,
+  hospitalization_multiplier_by_age=Dict(),
   death_multiplier::Float64=1.0,
 
   kwargs...
@@ -206,7 +207,9 @@ function load_params(
 
   individuals_df::DataFrame = population
 
-  progression_params::ProgressionParams = make_progression_params(hospitalization_time_ratio, hospitalization_multiplier, death_multiplier)
+  progression_params::ProgressionParams = make_progression_params(
+    hospitalization_time_ratio, hospitalization_multiplier, death_multiplier;
+    hospitalization_multiplier_by_age=hospitalization_multiplier_by_age)
 
   infection_modulation = make_infection_modulation(infection_modulation_name; infection_modulation_params...)
   mild_detection_modulation = make_infection_modulation(mild_detection_modulation_name; mild_detection_modulation_params...)

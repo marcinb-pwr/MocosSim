@@ -6,6 +6,29 @@
 
 Simulation engine for coronavirus spreading
 
+## Hospitalization by age
+
+`load_params` and `make_progression_params` accept an optional
+`hospitalization_multiplier_by_age` dictionary. For example, to test a 36%
+reduction in hospitalization probability below age 60, use
+
+```julia
+progression = MocosSim.make_progression_params(1.0, 1.0, 1.0;
+  hospitalization_multiplier_by_age=Dict(
+    "00_14"=>0.64, "15_34"=>0.64, "35_59"=>0.64, "60_79"=>1.0, "80_plus"=>1.0))
+```
+
+Each sex- and age-specific probability is multiplied by the global
+`hospitalization_multiplier` and the matching factor. Ages are in completed
+years and both endpoints are included. Everyone aged 80 or above shares the
+`80_plus` factor. Omitted groups default to 1.0. Unknown keys, negative or
+nonfinite factors and hospitalization probabilities outside [0, 1] are errors.
+
+The factors change the combined probability of severe and critical disease.
+The conditional split between those outcomes and the probability of death
+given critical disease keep their existing rules. The example is a sensitivity
+test. Check admissions and deaths together before adopting it.
+
 ## Reinfections and Omicron cross-immunity
 
 The simulator keeps every infection as a separate episode, so a recovered

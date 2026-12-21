@@ -9,14 +9,17 @@ struct ProgressionParams
   hospitalization_time_ratio::Float64
 end
 
-function make_progression_params(hospitalization_time_ratio::Float64, hospitalization_multiplier::Float64, death_multiplier::Float64)
+function make_progression_params(hospitalization_time_ratio::Float64, hospitalization_multiplier::Float64,
+                                 death_multiplier::Float64; hospitalization_multiplier_by_age=Dict())
   #this data needs updating
   dist_incubation_time = LogNormal(1.23028082387, 0.47862064526)
   dist_symptom_onset_time = Gamma(0.8738003969079596, 2.9148873266517685)
   dist_hospitalization_time =  Gamma(1.1765988120148885, 2.6664347368236787)
   dist_mild_recovery_time = Uniform(11, 17)
   dist_death_time = LogNormal(1.6968381137317683, 1.2051253249941534)
-  dist_severity_by_age = make_dist_severity_by_age(hospitalization_men_probs, hospitalization_women_probs, hospitalization_multiplier, death_multiplier)
+  dist_severity_by_age = make_dist_severity_by_age(
+    hospitalization_men_probs, hospitalization_women_probs, hospitalization_multiplier, death_multiplier;
+    hospitalization_multiplier_by_age=hospitalization_multiplier_by_age)
   ProgressionParams(
     dist_incubation_time,
     dist_symptom_onset_time,
@@ -182,18 +185,38 @@ function saveparams(dict, progressions::AbstractVector{Progression}, prefix::Abs
     dict[prefix*"death_times"] = storagefloat.(progressions, :death_time)
 end
 
-function make_dist_severity_by_age(hospitalization_men_probs::Vector{T}, hospitalization_women_probs::Vector{T}, hospitalization_multiplier::Float64, death_multiplier::Float64) where T<:Real
-  n = length(hospitalization_women_probs)
-  hosp_man = hospitalization_men_probs * hospitalization_multiplier
-  hosp_woman = hospitalization_women_probs * hospitalization_multiplier
-  men_sampler = AliasSampler[]
-  women_sampler = AliasSampler[]
-  for idx in 1:n
-    group_ids = agegroup(age_hospitalization_thresholds, idx-1)
-    hosp_prob = [0, 1-hosp_man[idx], hosp_man[idx]*(1-critical_probs[idx]*death_multiplier), hosp_man[idx]*critical_probs[idx]*death_multiplier]
-    push!(men_sampler, AliasSampler(Int,hosp_prob))
-    hosp_prob = [0, 1-hosp_woman[idx], hosp_woman[idx]*(1-critical_probs[idx]*death_multiplier), hosp_woman[idx]*critical_probs[idx]*death_multiplier]
-    push!(women_sampler, AliasSampler(Int,hosp_prob))
+# Severity tables start at age zero. Older ages share the last row in sample_severity.
+const hospitalization_age_bands = Dict(
+  "00_14" => 0:14, "15_34" => 15:34, "35_59" => 35:59,
+  "60_79" => 60:79, "80_plus" => 80:(max_age_hosp - 1))
+
+function hospitalization_multipliers(global_multiplier::Float64, by_age)
+  by_age isa AbstractDict || throw(ArgumentError("hospitalization_multiplier_by_age must be a dictionary"))
+  multipliers = fill(global_multiplier, max_age_hosp)
+  for (band, factor) in by_age
+    haskey(hospitalization_age_bands, band) ||
+      throw(ArgumentError("unknown hospitalization_multiplier_by_age group: $band"))
+    factor isa Real && !(factor isa Bool) && isfinite(factor) && factor >= 0 ||
+      throw(ArgumentError("hospitalization_multiplier_by_age.$band must be finite and nonnegative"))
+    for age in hospitalization_age_bands[band]
+      multipliers[age + 1] = global_multiplier * factor
+    end
   end
-  hcat(men_sampler,women_sampler)
+  multipliers
+end
+
+function make_dist_severity_by_age(hospitalization_men_probs::Vector{T}, hospitalization_women_probs::Vector{T},
+                                   hospitalization_multiplier::Float64, death_multiplier::Float64;
+                                   hospitalization_multiplier_by_age=Dict()) where T<:Real
+  multipliers = hospitalization_multipliers(hospitalization_multiplier, hospitalization_multiplier_by_age)
+  samplers = Matrix{AliasSampler}(undef, length(hospitalization_women_probs), 2)
+  for (column, probs) in enumerate((hospitalization_men_probs, hospitalization_women_probs))
+    for idx in eachindex(probs)
+      p = probs[idx] * multipliers[idx]
+      0 <= p <= 1 || throw(ArgumentError("invalid hospitalization probability $p at age $(idx - 1)"))
+      weights = [0, 1-p, p*(1-critical_probs[idx]*death_multiplier), p*critical_probs[idx]*death_multiplier]
+      samplers[idx, column] = AliasSampler(Int, weights)
+    end
+  end
+  samplers
 end
