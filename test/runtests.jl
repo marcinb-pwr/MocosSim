@@ -12,6 +12,7 @@ tests = [
   "household_grouping",
   "household_timing",
   "hospitalization_by_age",
+  "variant_incubation",
   "multi_infection",
   "quarantine_infection",
 ]

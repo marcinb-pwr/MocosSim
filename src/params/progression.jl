@@ -7,10 +7,27 @@ struct ProgressionParams
   dist_death_time::LogNormal{Float64}
   dist_severity_by_age::Matrix{AliasSampler}
   hospitalization_time_ratio::Float64
+  incubation_period_ratio::NTuple{NUM_STRAINS,Float64}
+end
+
+# Preserve the previous positional constructor.
+ProgressionParams(args::Vararg{Any,7}) =
+  ProgressionParams(args..., ntuple(_ -> 1.0, NUM_STRAINS))
+
+function incubation_ratios(values)
+  (values isa Tuple || values isa AbstractVector) && length(values) == NUM_STRAINS ||
+    throw(ArgumentError("Expected one incubation period ratio per strain"))
+  ntuple(NUM_STRAINS) do i
+    x = values[i]
+    x isa Real && !(x isa Bool) && isfinite(Float64(x)) && Float64(x) > 0 ||
+      throw(ArgumentError("Invalid incubation period ratio for strain $i"))
+    Float64(x)
+  end
 end
 
 function make_progression_params(hospitalization_time_ratio::Float64, hospitalization_multiplier::Float64,
-                                 death_multiplier::Float64; hospitalization_multiplier_by_age=Dict())
+                                 death_multiplier::Float64; hospitalization_multiplier_by_age=Dict(),
+                                 incubation_period_ratio=ntuple(_ -> 1.0, NUM_STRAINS))
   #this data needs updating
   dist_incubation_time = LogNormal(1.23028082387, 0.47862064526)
   dist_symptom_onset_time = Gamma(0.8738003969079596, 2.9148873266517685)
@@ -27,7 +44,8 @@ function make_progression_params(hospitalization_time_ratio::Float64, hospitaliz
     dist_mild_recovery_time,
     dist_death_time,
     dist_severity_by_age,
-    hospitalization_time_ratio
+    hospitalization_time_ratio,
+    incubation_ratios(incubation_period_ratio)
   )
 end
 
@@ -69,7 +87,7 @@ function sample_if_death(rng::AbstractRNG, severity::Severity, age::Real)
 end
 
 function sample_progression(rng::AbstractRNG, progression_data::ProgressionParams, age::Real, gender::Bool, immunity::Bool, time_since_immunization::Real, strain::StrainKind)
-  #TODO expecting updated progression generation soon
+  ratio = strain == NullStrain ? 1.0 : progression_data.incubation_period_ratio[Int(strain)]
   sample_progression(
     rng,
     age,
@@ -81,8 +99,8 @@ function sample_progression(rng::AbstractRNG, progression_data::ProgressionParam
     progression_data.dist_mild_recovery_time,
     progression_data.dist_death_time,
     progression_data.dist_severity_by_age,
-    progression_data.hospitalization_time_ratio
-    
+    progression_data.hospitalization_time_ratio,
+    ratio
   )
 end
 
@@ -94,7 +112,8 @@ end
     dist_mild_recovery,
     dist_death_time,
     dist_severity_by_age,
-    hospitalization_time_ratio
+    hospitalization_time_ratio,
+    ratio::Float64=1.0
   )
 
   severity = sample_severity(rng, age, gender, immunity, dist_severity_by_age)
@@ -137,6 +156,12 @@ end
       death_time = severe_symptoms_time 
     end
     recovery_time = missing
+  end
+
+  if ratio != 1.0 && !ismissing(coalesce(mild_symptoms_time, severe_symptoms_time))
+    incubation_time, mild_symptoms_time, severe_symptoms_time, recovery_time, death_time =
+      scale_to_onset(ratio, incubation_time, mild_symptoms_time, severe_symptoms_time,
+                     recovery_time, death_time)
   end
 
   Progression(
@@ -219,4 +244,14 @@ function make_dist_severity_by_age(hospitalization_men_probs::Vector{T}, hospita
     end
   end
   samplers
+end
+
+
+# Progression stores offsets from infection. For severe-first cases the
+# sampler already discarded mild onset. Preserve all post-onset durations.
+function scale_to_onset(ratio, latent, mild, severe, finish, death)
+  onset = coalesce(mild, severe)
+  scaled = ratio * onset
+  shift(t) = scaled + (t - onset)
+  (ratio * latent, shift(mild), shift(severe), shift(finish), shift(death))
 end
