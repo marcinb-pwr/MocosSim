@@ -448,6 +448,7 @@ end
 
 function saveparams(dict, p::SimParams)
   dict["num_individuals"] = numindividuals(p)
+  dict["progression/incubation_period_ratio"] = collect(p.progression_params.incubation_period_ratio)
   dict["constant/kernel_param"] = p.constant_kernel_param
   dict["household/kernel_param"] = p.household_kernel_param
   dict["household/timing"] = String(p.household_timing)

@@ -130,3 +130,16 @@ Before changing defaults, compare realized household generation and serial
 intervals and attack rates by household size against the uniform control
 with matched seeds and follow-up. Keep episode analysis in MocosSimLauncher
 and plots in MocosSimVisualizations.
+
+### Variant-specific incubation
+
+The optional `incubation_period_ratio` keyword of `make_progression_params`
+accepts positive finite factors in Chinese, British, Delta, Omicron order.
+All default to one. Each symptomatic episode uses the current infection strain.
+The factor scales time from infection to first symptoms (including severe-first
+onset) and the latent period together. This preserves the fraction of incubation
+spent latent, a modeling assumption. Later offsets shift by the onset difference.
+The legacy field `incubation_time` still means latency. No extra random draws
+are used. New timing can change subsequent events and observed transmission.
+No empirical fit is implied. Rebuild serialized progression parameters after
+upgrading because their struct gained a field.
