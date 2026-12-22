@@ -40,10 +40,36 @@ function (f::InstantOutsideCases)(state::AbstractSimState, ::AbstractSimParams)
   end
 end
 
+Base.@kwdef struct CyclicOutsideCases <: AbstractOutsideCases
+  num_infections::Float64 = 50
+  import_time::TimePoint = 0.0 |> MocosSim.TimePoint
+  frequency::TimePoint = 1.0 |> MocosSim.TimePoint
+  time_limit::TimePoint = typemax(TimePoint)
+  strain::StrainKind = ChineseStrain
+  down_age::Union{Nothing, Real} = nothing
+end
+  
+function (f::CyclicOutsideCases)(state::AbstractSimState, params::AbstractSimParams)
+  N = length(state.individuals)
+  individuals = 1:N
+  if nothing !== f.down_age
+    individuals = findall(x -> x >= f.down_age, params.ages)
+  end
+  for infection_time in f.import_time:f.frequency:f.time_limit
+    for _ in 1:f.num_infections
+      person_id = sample(state.rng, individuals)
+      event = Event(Val(OutsideInfectionEvent), infection_time, person_id, f.strain)
+      push!(state.queue, event)
+    end
+  end
+end
+
+
 # This all to avoid using @eval and others
 const imported_cases = Dict{String, Type{T} where T}(
     "ParabolicOutsideCases" => ParabolicOutsideCases,
-    "InstantOutsideCases"   => InstantOutsideCases
+    "InstantOutsideCases"   => InstantOutsideCases,
+    "CyclicOutsideCases"   => CyclicOutsideCases
 )
 
 make_imported_cases(name::AbstractString; args...) = imported_cases[name](;args...)

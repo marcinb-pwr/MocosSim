@@ -3,6 +3,8 @@ using Distributions
 #using FunctionWrappers
 
 const Age=UInt8
+const Class=UInt16
+const School=UInt16
 const ImmunityRand = Normed{UInt32, 32}
 
 abstract type AbstractSimParams end
@@ -25,17 +27,26 @@ include("params/screening.jl")
 
 struct SimParams <: AbstractSimParams
   household_ptrs::Vector{Tuple{PersonIdx,PersonIdx}}  # (i1,i2) where i1 and i2 are the indices of first and last member of the household
-
+  df_school::DataFrame
+  df_class::DataFrame
+  school_ptrs::Vector{Tuple{PersonIdx,PersonIdx}}
+  class_ptrs::Vector{Tuple{PersonIdx,PersonIdx}}
   ages::Vector{Age}
+  classes::Vector{Class}
+  schools::Vector{School}
+  attending_schools::BitVector
   genders::BitVector
   immunity_rand::Vector{ImmunityRand}
 
   progression_params::ProgressionParams
   strain_infectivity_table::StrainInfectivityTable
-  strain_susceptibility_table::StrainSusceptibilityTable
+  cross_immunity_params::CrossImmunityParams
 
   constant_kernel_param::Float32
   household_kernel_param::Float32
+  class_kernel_param::Float32
+  school_kernel_param::Float32
+
   age_coupling_params::Union{Nothing, AgeCouplingParams} # nothing if kernel not active
   hospital_kernel_params::Union{Nothing, HospitalInfectionParams}  # nothing if hospital kernel not active
 
@@ -61,22 +72,99 @@ struct SimParams <: AbstractSimParams
 
   screening_params::Union{Nothing, ScreeningParams}
   spreading_params::Union{Nothing, SpreadingParams}
+
+  household_params::Union{Nothing, HouseholdParams}
+  school_adherence_prob::Dict{School,Float32}
 end
 
 numindividuals(params::SimParams) = length(params.household_ptrs)
 
 straininfectivity(params::SimParams, strain::StrainKind) = straininfectivity(params.strain_infectivity_table, strain)
-susceptibility(params::SimParams, immunity::ImmunityState, strain::StrainKind) = susceptibility(params.strain_susceptibility_table, immunity, strain)
 
-issusceptible(params::SimParams, subject_id::Integer, immunity::ImmunityState, strain::StrainKind) = params.immunity_rand[subject_id] < susceptibility(params, immunity, strain)
-isimmune(params::SimParams, subject_id::Integer, immunity::ImmunityState, strain::StrainKind) = !issusceptible(params, subject_id, immunity, strain)
+function infectionprotection(state::SimState, params::SimParams, subject_id::Integer, strain::StrainKind)::Float64
+  strain == NullStrain && return 0.0
+  cross = params.cross_immunity_params
+  vaccine_protection = if state.individuals[subject_id].infection_immunity
+    base = cross.vaccination[Int(strain)]
+    age = max(0.0, Float64(timesinceimmunization(state, subject_id)))
+    wanedprotection(base, age, cross.vaccination_half_life)
+  else
+    0.0
+  end
+  previous = recentbackwardinfection(state, subject_id)
+  infection_protection = if contactkind(previous) == NoContact
+    0.0
+  else
+    base = cross.infection[Int(strainkind(previous)), Int(strain)]
+    age = max(0.0, Float64(time(state) - time(previous)))
+    wanedprotection(base, age, cross.infection_half_life)
+  end
+  1 - (1 - vaccine_protection) * (1 - infection_protection)
+end
+
+function isimmune(state::SimState, params::SimParams, subject_id::Integer, immunity::Bool, strain::StrainKind)::Bool
+  Float64(params.immunity_rand[subject_id]) < infectionprotection(state, params, subject_id, strain)
+end
 
 householdof(params::SimParams, person_id::Integer) = UnitRange(params.household_ptrs[person_id]...)
+school(params::SimParams, person_id::Integer) = params.schools[person_id]
+school_adherence_probability(params::SimParams, person_id::Integer) = params.school_adherence_prob[school(params, person_id)]
+class(params::SimParams, person_id::Integer) = params.classes[person_id]
+
+# define a binary search lookup function (thanks ChatGPT!)
+function lookup_value(x, col)
+    lo, hi = 1, size(col, 1)
+    while lo <= hi
+        mid = (lo + hi) ÷ 2
+        if col[mid] == x
+            return mid
+        elseif col[mid] < x
+            lo = mid + 1
+        else
+            hi = mid - 1
+        end
+    end
+end
+
+schoolof(params::SimParams, person_id::Integer) = params.df_school[UnitRange(params.school_ptrs[lookup_value(school(params, person_id), params.df_school[:, :school_index])]...), :index]
+classof(params::SimParams, person_id::Integer) = params.df_class[UnitRange(params.class_ptrs[lookup_value(class(params, person_id), params.df_class[:, :class_index])]...), :index]
+isattendingschool(params::SimParams, person_id::Integer) = params.attending_schools[person_id]
+function earliest_noholiday_from(start_time::TimePoint, holidays_start_stop::Vector{TimePoint})
+  @assert length(holidays_start_stop) > 0
+  @assert length(holidays_start_stop) % 2 == 0
+  s = sort(holidays_start_stop)
+  s_stop = s[2:2:end]
+  s_start = s[begin:2:end]
+  last_holiday_id_prior_to_start = findlast(<=(start_time), s_start)
+  if isnothing(last_holiday_id_prior_to_start)
+      return start_time
+  else
+      if s_stop[last_holiday_id_prior_to_start] < start_time
+          return start_time
+      else
+          return s_stop[last_holiday_id_prior_to_start]
+      end
+  end
+end
+function latest_noholiday_before(end_time::TimePoint, holidays_start_stop::Vector{TimePoint})
+  @assert length(holidays_start_stop) > 0
+  @assert length(holidays_start_stop) % 2 == 0
+  s = sort(holidays_start_stop)
+  s_stop = s[2:2:end]
+  s_start = s[begin:2:end]
+  first_holiday_id_after_end = findfirst(>=(end_time), s_stop)
+  if isnothing(first_holiday_id_after_end)
+      return end_time
+  else
+      if s_start[first_holiday_id_after_end] > end_time
+          return end_time
+      else
+          return s_start[first_holiday_id_after_end]
+      end
+  end
+end
 age(params::SimParams, person_id::Integer) = params.ages[person_id]
 gender(params::SimParams, person_id::Integer) = params.genders[person_id]
-
-socialcompetence(params::SimParams, person_id::Integer) =
-  nothing!=params.friendship_kernel_params && socialcompetence(params.friendship_kernel_params, person_id)
 
 ishealthcare(params::SimParams, person_id::Integer) =
   nothing!=params.hospital_kernel_params && ishealthcare(params.hospital_kernel_params, person_id)
@@ -89,7 +177,7 @@ milddetectionprob(s::SimState, p::SimParams) = p.mild_detection_prob * evalmodul
 forwardtracingprob(s::SimState, p::SimParams) = p.forward_tracing_prob * evalmodulation(p.forward_tracing_modulation, s, p)
 backwardtracingprob(s::SimState, p::SimParams) = p.backward_tracing_prob * evalmodulation(p.backward_tracing_modulation, s, p)
 
-milddetectiondelaydist(p::SimParams) = Uniform(p.mild_detection_delay, nextfloat(p.mild_detection_delay))
+milddetectiondelaydist(p::SimParams) = Exponential(p.mild_detection_delay)
 forwarddetectiondelaydist(params::SimParams) = Exponential(params.forward_detection_delay)
 backwarddetectiondelaydist(params::SimParams) = Exponential(params.backward_detection_delay)
 
@@ -109,12 +197,19 @@ function load_params(
   backward_tracing_modulation_name::Union{Nothing, AbstractString} = nothing,
   backward_tracing_modulation_params::NamedTuple = NamedTuple{}(),
 
+  hospitalization_time_ratio::Float64=1.0,
+  hospitalization_multiplier::Float64=1.0,
+  hospitalization_multiplier_by_age=Dict(),
+  death_multiplier::Float64=1.0,
+
   kwargs...
   )
 
   individuals_df::DataFrame = population
 
-  progression_params::ProgressionParams = make_progression_params()
+  progression_params::ProgressionParams = make_progression_params(
+    hospitalization_time_ratio, hospitalization_multiplier, death_multiplier;
+    hospitalization_multiplier_by_age=hospitalization_multiplier_by_age)
 
   infection_modulation = make_infection_modulation(infection_modulation_name; infection_modulation_params...)
   mild_detection_modulation = make_infection_modulation(mild_detection_modulation_name; mild_detection_modulation_params...)
@@ -133,6 +228,32 @@ function load_params(
   )
 end
 
+function assign_school_adherence(rng::AbstractRNG, school_ids, screening_params::Union{Nothing,ScreeningParams})
+    if screening_params === nothing
+        return Dict{School,Float32}()
+    else
+        adherence_pmf = screening_params.adherence_pmf
+        isempty(adherence_pmf) && throw(ArgumentError("adherence_pmf must not be empty"))
+        any(x -> x < 0, adherence_pmf) && throw(ArgumentError("adherence_pmf must contain only non-negative values"))
+        isapprox(sum(adherence_pmf), 1.0) || throw(ArgumentError("adherence_pmf must sum to 1"))
+        total_adherence = length(adherence_pmf)
+        adherence_levels = collect(1:total_adherence) ./ total_adherence
+
+        # Compute cumulative distribution
+        cumulative_pmf = cumsum(adherence_pmf)
+
+        school_adherence = Dict{School,Float32}()
+        for school_id in school_ids
+            r = rand(rng)  # uniform random in [0, 1)
+            # Find smallest index where cumulative >= r
+            idx = searchsortedfirst(cumulative_pmf, r)
+            school_adherence[School(school_id)] = adherence_levels[idx]
+        end
+
+        return school_adherence
+    end
+end
+
 function make_params(
   rng::AbstractRNG=MersenneTwister(0);
   individuals_df::DataFrame,
@@ -145,6 +266,8 @@ function make_params(
 
   constant_kernel_param::Float64=1.0,
   household_kernel_param::Float64=1.0,
+  class_kernel_param::Float64=0.0,
+  school_kernel_param::Float64=0.0,
 
   hospital_detections::Bool=true,
   mild_detection_prob::Float64=0.0,
@@ -165,6 +288,7 @@ function make_params(
   age_coupling_use_genders::Bool=false,
 
   screening_params::Union{Nothing,ScreeningParams}=nothing,
+  household_params::Union{Nothing,HouseholdParams}=nothing,
 
   spreading_alpha::Union{Nothing,Real}=nothing,
   spreading_x0::Real=1,
@@ -178,18 +302,40 @@ function make_params(
   delta_strain_multiplier::Real=1.7*1.5,
   omicron_strain_multiplier::Real=1.7*1.5*2.0,
 
+  infection_cross_immunity=calibrated_cross_immunity_table(),
+  cross_immunity_std=0.0,
+  vaccination_cross_immunity=calibrated_vaccination_immunity(),
+  vaccination_immunity_std=0.0,
+  cross_immunity_half_life::Real=500.0,
+  vaccination_immunity_half_life::Real=100.0,
+
   hospital_kernel_param::Float64=0.0,
   healthcare_detection_prob::Float64=0.8,
   healthcare_detection_delay::Float64=1.0,
 )
+  individuals_df.index = axes(individuals_df, 1)
   sort!(individuals_df, :household_index)
 
-  num_individuals = individuals_df |> nrow
+  df_school = sort!(filter(x -> x.attending_school==1, individuals_df), [:school_index])[!, [:school_index, :index]]
+  df_class = sort!(filter(x -> x.attending_school==1, individuals_df), [:class_index])[!, [:class_index, :index]]
 
+  num_individuals = individuals_df |> nrow
   household_ptrs = make_household_ptrs(individuals_df.household_index)
+  school_ptrs = make_household_ptrs(df_school.school_index)
+  class_ptrs = make_household_ptrs(df_class.class_index)
 
   strain_infectivity_table = make_infectivity_table(british_multiplier=british_strain_multiplier, delta_multiplier=delta_strain_multiplier,omicron_multiplier=omicron_strain_multiplier)
-  strain_susceptibility_table = make_susceptibility_table()
+  # Keep sensitivity sampling reproducible without perturbing population-level
+  # random assignments made from the caller's simulation RNG.
+  calibration_rng = copy(rng)
+  sampled_cross_immunity = sample_immunity_calibration(
+    calibration_rng, infection_cross_immunity, cross_immunity_std; label="cross_immunity_std")
+  sampled_vaccination_immunity = sample_immunity_calibration(
+    calibration_rng, vaccination_cross_immunity, vaccination_immunity_std;
+    label="vaccination_immunity_std")
+  cross_immunity_params = CrossImmunityParams(
+    sampled_cross_immunity, sampled_vaccination_immunity,
+    cross_immunity_half_life, vaccination_immunity_half_life)
 
   age_coupling_kernel_params =
     if nothing === age_coupling_weights && nothing === age_coupling_thresholds && nothing === age_coupling_param; nothing
@@ -198,7 +344,7 @@ function make_params(
       @assert maximum(individuals_df.age) * (age_coupling_use_genders+1) < typemax(GroupIdx)
       AgeCouplingParams(
         individuals_df.age,
-        age_coupling_use_genders === nothing ? individuals_df.gender : nothing,
+        age_coupling_use_genders ? individuals_df.gender : nothing,
         age_coupling_thresholds, age_coupling_weights,
         age_coupling_param
         )
@@ -234,18 +380,37 @@ function make_params(
     else error("spreading_alpha must be larger than 0, got $spreading_alpha")
     end
 
+  household_params =
+    if nothing === household_params; HouseholdParams()
+    elseif 0.0 <= household_params.quarantine_prob && 1.0 >= household_params.quarantine_prob && 0.0 <= household_params.trace_prob && 1.0 >= household_params.trace_prob
+      household_params
+    else error("household_params has invalid values for probas")
+    end
+
+  school_adherance_prob = assign_school_adherence(rng, unique(df_school.school_index), screening_params)
   params = SimParams(
     household_ptrs,
+    df_school,
+    df_class,
+    school_ptrs,
+    class_ptrs,
     individuals_df.age,
+    individuals_df.class_index,
+    individuals_df.school_index,
+    individuals_df.attending_school,
     individuals_df.gender,
     reinterpret(ImmunityRand, rand(rng, UInt32, num_individuals)),
 
     progression_params,
     strain_infectivity_table,
-    strain_susceptibility_table,
+    cross_immunity_params,
 
     constant_kernel_param,
     household_kernel_param,
+
+    class_kernel_param,
+    school_kernel_param,
+
     age_coupling_kernel_params,
     hospital_kernel_params,
 
@@ -270,7 +435,9 @@ function make_params(
     backward_tracing_modulation,
 
     screening_params,
-    spreading_params
+    spreading_params,
+    household_params,
+    school_adherance_prob
   )
   params
 end
@@ -279,6 +446,8 @@ function saveparams(dict, p::SimParams)
   dict["num_individuals"] = numindividuals(p)
   dict["constant/kernel_param"] = p.constant_kernel_param
   dict["household/kernel_param"] = p.household_kernel_param
+  dict["class/kernel_param"] = p.class_kernel_param
+  dict["school/kernel_param"] = p.school_kernel_param
   dict["quarantine/duration"] = p.quarantine_length
   dict["detections/hospital"] = p.hospital_detections
   dict["detections/mild"] = p.mild_detection_prob
@@ -290,10 +459,12 @@ function saveparams(dict, p::SimParams)
   dict["tracing/forward_tracing_prob"] = p.forward_tracing_prob
   dict["tracing/forward_detection_delay"] = p.forward_detection_delay
   dict["tracing/testing_time"] = p.testing_time
+  dict["school_adherence_prob"] = p.school_adherence_prob
 
-  saveparams(dict, p.progressions, "progressions/")
+
   nothing===p.hospital_kernel_params || saveparams(dict, p.hospital_kernel_params, "hospital/")
   nothing===p.phone_tracing_params || saveparams(dict, p.phone_tracing_params, "phone_tracing/")
   nothing===p.spreading_params || saveparams(dict, p.spreading_params, "spreading")
+  nothing===p.screening_params || saveparams(dict, p.screening_params, "screening")
   nothing
 end

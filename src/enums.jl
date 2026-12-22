@@ -6,9 +6,9 @@
 
 @enum DetectionStatus::UInt8 Undetected UnderObservation TestPending Detected #2 bits
 
-@enum ContactKind::UInt8 NoContact=0 HouseholdContact HospitalContact AgeCouplingContact ConstantKernelContact OutsideContact # 3 bits
+@enum ContactKind::UInt8 NoContact=0 HouseholdContact HospitalContact AgeCouplingContact ConstantKernelContact OutsideContact SchoolContact ClassContact # 3 bits
 
-@enum DetectionKind::UInt8 NoDetection=0 OutsideQuarantineDetection=1 FromQuarantineDetection FromTracingDetection
+@enum DetectionKind::UInt8 NoDetection=0 OutsideQuarantineDetection=1 FromQuarantineDetection FromTracingDetection OutsideQuarantineScreeningDetection
 
 @enum TracingKind::UInt8 begin
   NotTraced = 0
@@ -32,9 +32,8 @@ const NUM_STRAINS = length(instances(StrainKind)) - 1
 @enum ImmunityState::UInt8 begin
   NullImmunity = 0
   NoImmunity
-  NaturalImmunity
-  VecVacImmunity
-  MRNAVacImmunity
+  against_infection
+  against_severe_progression
 end
 
 const NUM_IMMUNITIES = length(instances(ImmunityState)) - 1

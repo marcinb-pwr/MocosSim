@@ -42,7 +42,10 @@ rng = Random.MersenneTwister(0);
 
   forward_detection_delay=1.75,
   backward_detection_delay=1.75,
-  testing_time=3.0
+  testing_time=3.0,
+  hospitalization_time_ratio = 0.5,
+  hospitalization_multiplier=1.5,
+  death_multiplier = 0.5
 );
 
 mutable struct Callback
@@ -58,6 +61,9 @@ end
 @info "initializing state"
 @time MocosSim.reset!(state, MersenneTwister(0))
 @time MocosSim.InstantOutsideCases(;num_infections=100)(state, params)
+
+immunity_params = MocosSim.make_immunity_table(state, 0.5) 
+MocosSim.immunize!(state,immunity_params)
 
 @info "warm-up"
 cb = Callback(50, 0)

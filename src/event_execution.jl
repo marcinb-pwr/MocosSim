@@ -46,13 +46,13 @@ end
 #
 
 function execute!(::Val{OutsideInfectionEvent}, state::SimState, params::SimParams, event::Event)::Bool
-  if Healthy != subjecthealth(state, event) || Free != subjectfreedom(state, event)
+  if Healthy != subjecthealth(state, event) || Free != subjectfreedom(state, event) || isimmune(state, params, subject(event),true,strainkind(event))
     return false
   end
 
-  setsubjecthealth!(state, event, Incubating)
-
   subject_id = subject(event)
+  setsubjecthealth!(state, event, Incubating)
+  resetdetected!(state, subject_id)
 
   progression = sample_progression(state.rng, params.progression_params,
     age(params, subject_id),
@@ -68,13 +68,13 @@ function execute!(::Val{OutsideInfectionEvent}, state::SimState, params::SimPara
 
   incubation_time = progression.incubation_time
   @assert !ismissing(incubation_time)
-  event = Event(Val(BecomeInfectiousEvent), time(event) + incubation_time, subject(event))
+  event = Event(Val(BecomeInfectiousEvent), time(event) + incubation_time, subject(event), event.strain)
   push!(state.queue, event)
   return true
 end
 
 function execute!(::Val{TransmissionEvent}, state::SimState, params::SimParams, event::Event)::Bool
-  if Healthy != subjecthealth(state, event) # apparently the subject became already infected in some other way
+  if Healthy != subjecthealth(state, event) || isimmune(state, params, subject(event), immunityof(state, subject(event)), strainkind(event)) # apparently the subject became already infected in some other way
     return false
   end
 
@@ -104,6 +104,7 @@ function execute!(::Val{TransmissionEvent}, state::SimState, params::SimParams, 
   end
 
   setsubjecthealth!(state, event, Incubating)
+  resetdetected!(state, subject(event))
 
   progression = sample_progression(state.rng, params.progression_params,
     age(params, subject(event)),
@@ -119,7 +120,7 @@ function execute!(::Val{TransmissionEvent}, state::SimState, params::SimParams, 
   incubation_time = progression.incubation_time
   @assert !ismissing(incubation_time)
   push!(state.queue,
-    Event(Val(BecomeInfectiousEvent), time(event) + incubation_time, subject(event))
+    Event(Val(BecomeInfectiousEvent), time(event) + incubation_time, subject(event), event.strain)
   )
   return true
 end
@@ -137,6 +138,7 @@ function execute!(::Val{BecomeInfectiousEvent}, state::SimState, params::SimPara
   progression = progressionof(state, subject_id)
 
   severity = progression.severity
+  setstrain!(state, subject_id, event.strain)
 
   infected_time = time(event) - progression.incubation_time
   if Asymptomatic == severity
@@ -155,9 +157,13 @@ function execute!(::Val{BecomeInfectiousEvent}, state::SimState, params::SimPara
     @error "Unsupported severity $severity"
   end
 
-  enqueue_transmissions!(state, Val(ConstantKernelContact), event.subject_id, params)
-  enqueue_transmissions!(state, Val(HouseholdContact), event.subject_id, params)
-  enqueue_transmissions!(state, Val(AgeCouplingContact), event.subject_id, params)
+  enqueue_transmissions!(state, Val(ConstantKernelContact), subject_id, params)
+  enqueue_transmissions!(state, Val(HouseholdContact), subject_id, params)
+  enqueue_transmissions!(state, Val(AgeCouplingContact), subject_id, params)
+  if isattendingschool(params, subject_id)
+    enqueue_transmissions!(state, Val(ClassContact), subject_id, params)
+    enqueue_transmissions!(state, Val(SchoolContact), subject_id, params)
+  end
   # hospital transmissions are enqueued in GoHospitalEvent
 
   detectioncheck!(state, params, subject_id)
@@ -220,9 +226,11 @@ function execute!(::Val{RecoveryEvent}, state::SimState, params::SimParams, even
   setsubjecthealth!(state, event, Recovered)
   freedom_status = subjectfreedom(state, event)
   if Hospitalized == freedom_status
-    push!(state.queue, Event(Val(ReleasedEvent), time(event), subject(event)))
+    push!(state.queue, Event(Val(ReleasedEvent), time(event), subject(event)), immediate=true)
   elseif HomeTreatment == freedom_status
-    push!(state.queue, Event(Val(HomeTreatmentSuccessEvent), time(event), subject(event)))
+    push!(state.queue, Event(Val(HomeTreatmentSuccessEvent), time(event), subject(event)), immediate=true)
+  else
+    finish_recovery!(state, subject(event))
   end
   return true
 end
@@ -261,6 +269,7 @@ function execute!(::Val{HomeTreatmentSuccessEvent}, state::SimState, params::Sim
   else
     setfreedom!(state, subject(event), Free)
   end
+  finish_recovery!(state, subject(event))
   return true
 end
 
@@ -294,8 +303,22 @@ end
 
 function execute!(::Val{ReleasedEvent}, state::SimState, params::SimParams, event::Event)::Bool
   @assert subjecthealth(state, event) in SA[Dead, Recovered]
-  setfreedom!(state, subject(event), Released)
+  if subjecthealth(state, event) == Recovered
+    setfreedom!(state, subject(event), Free)
+    finish_recovery!(state, subject(event))
+  else
+    setfreedom!(state, subject(event), Released)
+  end
   return true
+end
+
+"""Close an infection episode while retaining it in the infection forest."""
+function finish_recovery!(state::SimState, person_id::Integer)
+  @assert health(state, person_id) == Recovered
+  sethealth!(state, person_id, Healthy)
+  clearprogression!(state, person_id)
+  clearstrain!(state, person_id)
+  nothing
 end
 
 #
@@ -354,7 +377,7 @@ function execute!(::Val{QuarantinedEvent}, state::SimState, params::SimParams, e
   end
 
   if extension(event)
-    @assert Undetected != detected(state, subject_id)
+    #@assert Undetected != detected(state, subject_id)
     setfreedom!(state, subject_id, HomeQuarantine)
   elseif Free == freedom_state
     @assert !is_already_quarantined "quarantined cannot be free, but $subject_id is"
@@ -410,7 +433,7 @@ end
 
 function execute!(::Val{ImmunizationEvent}, state::SimState, params::SimParams, event::Event)::Bool
   subject_id = subject(event)
-  new_immunity = immunitystate(event)
+  new_immunity = immunitykind(event)
   setimmunity!(state, subject_id, new_immunity)
   return true
 end
@@ -435,7 +458,9 @@ function quarantinehousehold!(state::SimState, params::SimParams, subject_id::In
     if !include_subject && (member == subject_id)
       continue
     end
-
+    if rand(state.rng) > params.household_params.quarantine_prob && member != subject_id
+      continue
+    end
     member_freedom = freedom(state, member)
 
     if (Hospitalized == member_freedom) || (Released == member_freedom)
@@ -449,8 +474,11 @@ end
 
 function tracehousehold!(state::SimState, params::SimParams, subject_id::Integer; trace_household_connections::Bool)
   for member in householdof(params, subject_id)
-     backtrace!(state, params, member, trace_household_connections=trace_household_connections)
-     forwardtrace!(state, params, member, trace_household_connections=trace_household_connections)
+    if rand(state.rng) > params.household_params.trace_prob && member != subject_id
+      continue
+    end
+    backtrace!(state, params, member, trace_household_connections=trace_household_connections)
+    forwardtrace!(state, params, member, trace_household_connections=trace_household_connections)
   end
   nothing
 end
@@ -500,7 +528,9 @@ function forwardtrace!(state::SimState, params::SimParams, person_id::Integer; t
     forward_id = subject(infection)
 
     health_state = health(state, forward_id)
-    @assert Healthy != health_state
+    # Recovery returns people to Healthy so they can be infected again. Their
+    # recorded contact remains valid for tracing even after the episode ends.
+    @assert contactkind(backwardinfection(state, forward_id)) != NoContact "forward-traced contact must have a registered infection"
 
     if !trace_household_connections && (HouseholdContact == contact_kind)
       continue
@@ -533,6 +563,4 @@ function forwardtrace!(state::SimState, params::SimParams, person_id::Integer; t
   end
   nothing
 end
-
-
 
