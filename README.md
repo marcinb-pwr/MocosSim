@@ -102,3 +102,44 @@ pooled standard error:
   vaccinated persons*, **Nature** 2022, DOI
   [10.1038/s41586-022-04830-x](https://doi.org/10.1038/s41586-022-04830-x),
   motivates treating the reverse Omicron-to-pre-Omicron cells as more uncertain.
+
+### Household transmission timing
+
+Pass `household_timing=:hart_gamma` to `MocosSim.make_params` for an experimental
+alternative to the default `:uniform`. The latter preserves the original RNG
+sequence. Launcher configurations continue to use the default unless the caller
+forwards this keyword. Saved parameters record the choice under `household/timing`.
+
+The legacy field `incubation_time` measures the latent period. The field
+`recovery_time` marks the end of infectiousness for surviving cases.
+Household exposure ends earlier when severe symptoms move the individual
+out of the household. Both timing modes use the same eligibility window
+and the same strain-specific household attack-rate multipliers.
+
+The experimental profile approximates the mechanistic generation time estimates
+from [Hart et al., UK households, 2020 data](https://doi.org/10.7554/eLife.70767)
+with a gamma distribution matching two moments (mean 5.9 days, SD 4.8 days).
+The gamma family is a modeling choice here. This approximation omits dependence
+on symptom onset in the published model. We condition on the individual window
+measured from infection, then convert to delay from infectiousness onset.
+Conditioning and competing infections change the realized distribution and
+may change observed attack rates. The published moments are for the unbounded
+reference profile. This is not a variant-specific fit.
+
+Before changing defaults, compare realized household generation and serial
+intervals and attack rates by household size against the uniform control
+with matched seeds and follow-up. Keep episode analysis in MocosSimLauncher
+and plots in MocosSimVisualizations.
+
+### Variant-specific incubation
+
+The optional `incubation_period_ratio` keyword of `make_progression_params`
+accepts positive finite factors in Chinese, British, Delta, Omicron order.
+All default to one. Each symptomatic episode uses the current infection strain.
+The factor scales time from infection to first symptoms (including severe-first
+onset) and the latent period together. This preserves the fraction of incubation
+spent latent, a modeling assumption. Later offsets shift by the onset difference.
+The legacy field `incubation_time` still means latency. No extra random draws
+are used. New timing can change subsequent events and observed transmission.
+No empirical fit is implied. Rebuild serialized progression parameters after
+upgrading because their struct gained a field.
