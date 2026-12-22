@@ -51,6 +51,23 @@ end
 
 const HouseholdAttackRatesTable = SVector{NUM_STRAINS, Float64}
 
+# These factors affect household attack rates only.
+const HOUSEHOLD_ATTACK_RATE_MULTIPLIERS = HouseholdAttackRatesTable(1, 1.175, 1.45, 1.75)
+
+# Moment approximation to Hart et al. (2021), doi:10.7554/eLife.70767.
+# The clock starts at infection. Condition on this episode's eligible window.
+const HOUSEHOLD_GI = Gamma((5.9 / 4.8)^2, 4.8^2 / 5.9)
+
+function household_delay(rng, timing, onset, stop)
+  timing === :uniform && return rand(rng, Uniform(0, stop - onset))
+  timing === :hart_gamma || throw(ArgumentError("Unknown household timing: $timing"))
+  lo, hi = Float64(onset), Float64(stop)
+  # Use survival probabilities to retain precision for late windows.
+  qlo, qhi = ccdf(HOUSEHOLD_GI, lo), ccdf(HOUSEHOLD_GI, hi)
+  q = qhi + rand(rng) * (qlo - qhi)
+  return clamp(cquantile(HOUSEHOLD_GI, q), lo, hi) - lo
+end
+
 function enqueue_transmissions!(state::SimState, ::Val{HouseholdContact}, source_id::Integer, params::SimParams)
   household = householdof(params, source_id)
 
@@ -60,28 +77,20 @@ function enqueue_transmissions!(state::SimState, ::Val{HouseholdContact}, source
 
   progression = progressionof(state, source_id)
 
-  start_time = progression.incubation_time
+  start_time = latent_period(progression)
   end_time =  if      !ismissing(progression.severe_symptoms_time); progression.severe_symptoms_time
-              elseif  !ismissing(progression.recovery_time);        progression.recovery_time
+              elseif  !ismissing(infectiousness_end_time(progression));        infectiousness_end_time(progression)
               else    error("no recovery nor severe symptoms time defined")
               end
   if end_time <= start_time
     @warn "end time ($end_time) is smaller than start time ($start_time) in HouseholdContact"
     return
   end
-  max_time = time(state) - start_time + end_time
 
   strain = strainof(state, source_id)
   hs = length(household)
-  # attack_rates = HouseholdAttackRatesTable(0.17, 0.2, 0.25, 0.3)
-  attack_rates = HouseholdAttackRatesTable(1, 1.175, 1.45, 1.75)
-  attack_rate = attack_rates[UInt(strain)] * params.household_kernel_param
-  # hs = length(household) - 1
-  # mean_infection_time = hs / params.household_kernel_param
-  # mean_infection_time /= straininfectivity(params, strain)
-  # time_dist = Exponential(mean_infection_time)
+  attack_rate = HOUSEHOLD_ATTACK_RATE_MULTIPLIERS[UInt(strain)] * params.household_kernel_param
   transmission_prob = (1 + 2 * attack_rate) / (hs + 1 / attack_rate)
-  time_dist = Uniform(0, end_time - start_time)
   for subject_id in household
     if Healthy != health(state, subject_id)
       continue
@@ -91,7 +100,7 @@ function enqueue_transmissions!(state::SimState, ::Val{HouseholdContact}, source
     if rand(state.rng) > transmission_prob
       continue
     end
-    infection_time = time(state) + rand(state.rng, time_dist)
+    infection_time = time(state) + household_delay(state.rng, params.household_timing, start_time, end_time)
 
     @assert time(state) <= infection_time <= (end_time - start_time + time(state))
     push!(state.queue, Event(Val(TransmissionEvent),

@@ -44,6 +44,7 @@ struct SimParams <: AbstractSimParams
 
   constant_kernel_param::Float32
   household_kernel_param::Float32
+  household_timing::Symbol
   class_kernel_param::Float32
   school_kernel_param::Float32
 
@@ -266,6 +267,7 @@ function make_params(
 
   constant_kernel_param::Float64=1.0,
   household_kernel_param::Float64=1.0,
+  household_timing::Symbol=:uniform,
   class_kernel_param::Float64=0.0,
   school_kernel_param::Float64=0.0,
 
@@ -313,6 +315,7 @@ function make_params(
   healthcare_detection_prob::Float64=0.8,
   healthcare_detection_delay::Float64=1.0,
 )
+  household_timing in (:uniform, :hart_gamma) || throw(ArgumentError("Unknown household timing: $household_timing"))
   individuals_df.index = axes(individuals_df, 1)
   sort!(individuals_df, :household_index)
 
@@ -407,6 +410,7 @@ function make_params(
 
     constant_kernel_param,
     household_kernel_param,
+    household_timing,
 
     class_kernel_param,
     school_kernel_param,
@@ -446,6 +450,7 @@ function saveparams(dict, p::SimParams)
   dict["num_individuals"] = numindividuals(p)
   dict["constant/kernel_param"] = p.constant_kernel_param
   dict["household/kernel_param"] = p.household_kernel_param
+  dict["household/timing"] = String(p.household_timing)
   dict["class/kernel_param"] = p.class_kernel_param
   dict["school/kernel_param"] = p.school_kernel_param
   dict["quarantine/duration"] = p.quarantine_length

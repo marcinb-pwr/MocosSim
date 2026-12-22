@@ -10,6 +10,7 @@ tests = [
   "population_grouping",
   "infection_modulations",
   "household_grouping",
+  "household_timing",
   "hospitalization_by_age",
   "multi_infection",
   "quarantine_infection",
